@@ -5,7 +5,6 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage;
 using MyFinance.API.Data;
 using MyFinance.API.Models;
 
@@ -23,6 +22,7 @@ public sealed class StatementImportService : IStatementImportService
 {
     private static readonly string[] DateFormats = ["dd/MM/yyyy", "d/M/yyyy", "yyyy-MM-dd", "yyyy-MM-dd HH:mm:ss", "dd-MM-yyyy", "d-M-yyyy", "MM/dd/yyyy", "M/d/yyyy"];
     private static readonly Regex InstallmentPattern = new(@"(?:parcela\s*)?(?<current>\d{1,2})\s*/\s*(?<total>\d{1,2})", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex CardRefundPattern = new(@"\b(estorno|reembolso|chargeback|refund)\b", RegexOptions.Compiled);
     private readonly AppDbContext _context;
     private readonly IFinancialSnapshotService _financialSnapshotService;
 
@@ -36,8 +36,6 @@ public sealed class StatementImportService : IStatementImportService
     {
         ValidateRequest(request);
         var extension = Path.GetExtension(request.FileName).ToLowerInvariant();
-        var account = await _context.Accounts.FirstOrDefaultAsync(a => a.Id == request.AccountId && a.UserId == request.UserId, cancellationToken)
-            ?? throw new InvalidDataException("Conta invalida.");
         var parsed = extension == ".ofx"
             ? ParseOfx(request.Bytes)
             : await ParseTabularAsync(request.Bytes, extension, cancellationToken);
@@ -45,6 +43,14 @@ public sealed class StatementImportService : IStatementImportService
 
         var source = extension.TrimStart('.');
         var fileHash = Convert.ToHexString(SHA256.HashData(request.Bytes)).ToLowerInvariant();
+        return await ImportWriteScope.RunAsync(_context, request.UserId,
+            () => SavePreviewAsync(request, parsed, extension, source, fileHash, cancellationToken), cancellationToken);
+    }
+
+    private async Task<StatementImportPreview> SavePreviewAsync(StatementImportRequest request, ParsedStatement parsed, string extension, string source, string fileHash, CancellationToken cancellationToken)
+    {
+        var account = await _context.Accounts.FirstOrDefaultAsync(a => a.Id == request.AccountId && a.UserId == request.UserId, cancellationToken)
+            ?? throw new InvalidDataException("Conta invalida.");
         var existingBatch = await _context.ImportBatches.Include(x => x.Account).Include(x => x.Items).ThenInclude(x => x.Category)
             .FirstOrDefaultAsync(x => x.UserId == request.UserId && x.AccountId == request.AccountId && x.FileHash == fileHash, cancellationToken);
         if (existingBatch is not null)
@@ -63,7 +69,7 @@ public sealed class StatementImportService : IStatementImportService
             PeriodStart = parsed.PeriodStart ?? parsed.Candidates.Min(c => c.Date),
             PeriodEnd = parsed.PeriodEnd ?? parsed.Candidates.Max(c => c.Date)
         };
-        var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenIds = new HashSet<string>(StringComparer.Ordinal);
         foreach (var candidate in parsed.Candidates)
         {
             var item = new ImportedStatementItem
@@ -78,25 +84,9 @@ public sealed class StatementImportService : IStatementImportService
             batch.Items.Add(item);
         }
         RefreshCounts(batch);
-        IDbContextTransaction? transaction = null;
-        try
-        {
-            if (_context.Database.IsRelational()) transaction = await _context.Database.BeginTransactionAsync(cancellationToken);
-            _context.ImportBatches.Add(batch);
-            await _context.SaveChangesAsync(cancellationToken);
-            var calculated = await CalculateBalanceAsync(batch, request.UserId, cancellationToken);
-            if (transaction is not null) await transaction.CommitAsync(cancellationToken);
-            return new StatementImportPreview(batch, calculated, false);
-        }
-        catch
-        {
-            if (transaction is not null) await transaction.RollbackAsync(cancellationToken);
-            throw;
-        }
-        finally
-        {
-            if (transaction is not null) await transaction.DisposeAsync();
-        }
+        _context.ImportBatches.Add(batch);
+        await _context.SaveChangesAsync(cancellationToken);
+        return new StatementImportPreview(batch, await CalculateBalanceAsync(batch, request.UserId, cancellationToken), false);
     }
 
     private static void ValidateRequest(StatementImportRequest request)
@@ -112,8 +102,20 @@ public sealed class StatementImportService : IStatementImportService
         var type = i.ResolvedType!;
         var amount = i.ResolvedAmount!.Value;
         if ((!string.IsNullOrWhiteSpace(i.ExternalId) && (!seen.Add(i.ExternalId) || existing.Any(t => t.Source == i.Source && t.ExternalId == i.ExternalId) || prior.Any(p => p.Source == i.Source && p.ExternalId == i.ExternalId && p.Status != ImportItemStatuses.Ignored))) ||
-            (string.IsNullOrWhiteSpace(i.ExternalId) && (existing.Any(t => t.Date.Date == i.PostedAt.Date && t.Amount == amount && t.Type == type && t.Description.Equals(i.Memo, StringComparison.OrdinalIgnoreCase) && !t.IsTransfer) || prior.Any(p => p.ExternalId == null && p.PostedAt.Date == i.PostedAt.Date && Math.Abs(p.SignedAmount) == amount && p.Memo.Equals(i.Memo, StringComparison.OrdinalIgnoreCase) && p.Status != ImportItemStatuses.Ignored))))
+            (string.IsNullOrWhiteSpace(i.ExternalId) && (existing.Any(t => t.Date.Date == i.PostedAt.Date && t.Amount == amount && t.Type == type && (t.RawMemo ?? t.Description).Equals(i.Memo, StringComparison.OrdinalIgnoreCase) && !t.IsTransfer) || prior.Any(p => p.ExternalId == null && p.PostedAt.Date == i.PostedAt.Date && p.SignedAmount == i.SignedAmount && p.Memo.Equals(i.Memo, StringComparison.OrdinalIgnoreCase) && p.Status != ImportItemStatuses.Ignored))))
         { i.Status = ImportItemStatuses.Duplicate; i.Reason = "Identificador externo ou lancamento equivalente ja importado."; return; }
+        if (account.IsCreditCard && type == "Income")
+        {
+            i.Status = ImportItemStatuses.NeedsReview;
+            if (CardRefundPattern.IsMatch(Normalize(i.Memo)))
+            {
+                i.ReportingKind = ReportingKinds.CardRefund;
+                i.Reason = "Estorno de cartão identificado. Confira o crédito e a fatura antes de confirmar.";
+            }
+            else
+                i.Reason = "Crédito em cartão exige revisão antes de classificar como receita operacional.";
+            return;
+        }
         var installment = InstallmentPattern.Match(i.Memo);
         if (installment.Success && int.TryParse(installment.Groups["current"].Value, out var current) && int.TryParse(installment.Groups["total"].Value, out var total) && total > 1 && current <= total)
         { i.InstallmentNumber = current; i.TotalInstallments = total; i.Status = ImportItemStatuses.NeedsReview; i.Reason = "Parcelamento detectado; confirme antes de importar."; return; }
@@ -179,7 +181,55 @@ public sealed class StatementImportService : IStatementImportService
     private static DateTime? OptionalOfx(string? value) => TryOfxDate(value, out var d) ? d : null;
     private static async Task<ParsedStatement> ParseTabularAsync(byte[] bytes, string ext, CancellationToken ct) { await using var s = new MemoryStream(bytes, false); var rows = ext == ".csv" ? await Csv(s, ct) : Xlsx(s); if (rows.Count < 2) throw new InvalidDataException("Arquivo sem dados suficientes para importacao."); var layout = Layout(rows) ?? throw new InvalidDataException("Nao foi possivel identificar as colunas do arquivo."); var list = rows.Skip(1).Select(r => TryCandidate(r, layout, out var c) ? c : null).Where(c => c != null).Cast<ImportCandidate>().ToList(); return new ParsedStatement(list, null, null, null); }
     private static async Task<List<List<string>>> Csv(Stream s, CancellationToken ct) { using var r = new StreamReader(s, Encoding.UTF8, true, leaveOpen: true); var result = new List<List<string>>(); char? delimiter = null; while (await r.ReadLineAsync(ct) is { } line) { if (string.IsNullOrWhiteSpace(line)) continue; delimiter ??= line.Count(c => c == ';') > line.Count(c => c == ',') ? ';' : ','; result.Add(Split(line, delimiter.Value)); } return result; }
-    private static List<List<string>> Xlsx(Stream s) { using var archive = new ZipArchive(s, ZipArchiveMode.Read, true); var sharedEntry = archive.GetEntry("xl/sharedStrings.xml"); var shared = sharedEntry == null ? [] : XDocument.Load(sharedEntry.Open()).Descendants(XName.Get("t", "http://schemas.openxmlformats.org/spreadsheetml/2006/main")).Select(x => x.Value).ToList(); var path = archive.GetEntry("xl/worksheets/sheet1.xml") != null ? "xl/worksheets/sheet1.xml" : archive.Entries.First(e => e.FullName.StartsWith("xl/worksheets/sheet")).FullName; var doc = XDocument.Load(archive.GetEntry(path)!.Open()); XNamespace n = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"; return doc.Descendants(n + "row").Select(row => row.Elements(n + "c").Select(c => c.Attribute("t")?.Value == "s" && int.TryParse(c.Element(n + "v")?.Value, out var i) && i < shared.Count ? shared[i] : c.Element(n + "v")?.Value ?? string.Empty).ToList()).Where(r => r.Any(x => x != "")).ToList(); }
+    private static List<List<string>> Xlsx(Stream stream)
+    {
+        using var archive = new ZipArchive(stream, ZipArchiveMode.Read, true);
+        XNamespace ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+        var sharedEntry = archive.GetEntry("xl/sharedStrings.xml");
+        var shared = sharedEntry is null ? [] : ReadXml(sharedEntry).Descendants(ns + "si")
+            .Select(item => string.Concat(item.Descendants(ns + "t").Select(text => text.Value))).ToList();
+        var sheet = archive.GetEntry("xl/worksheets/sheet1.xml") ?? archive.Entries.FirstOrDefault(entry =>
+            entry.FullName.StartsWith("xl/worksheets/sheet", StringComparison.Ordinal) && entry.FullName.EndsWith(".xml", StringComparison.Ordinal));
+        if (sheet is null) throw new InvalidDataException("XLSX sem planilha reconhecível.");
+
+        var rows = new List<List<string>>();
+        foreach (var row in ReadXml(sheet).Descendants(ns + "row"))
+        {
+            var values = new List<string>();
+            foreach (var cell in row.Elements(ns + "c"))
+            {
+                var column = XlsxColumn((string?)cell.Attribute("r")) ?? values.Count;
+                while (values.Count <= column) values.Add(string.Empty);
+                var value = cell.Element(ns + "v")?.Value ?? string.Empty;
+                values[column] = (string?)cell.Attribute("t") switch
+                {
+                    "inlineStr" => string.Concat(cell.Element(ns + "is")?.Descendants(ns + "t").Select(text => text.Value) ?? []),
+                    "s" => int.TryParse(value, out var index) && index >= 0 && index < shared.Count ? shared[index] : string.Empty,
+                    _ => value
+                };
+            }
+            if (values.Any(value => value.Length > 0)) rows.Add(values);
+        }
+        return rows;
+    }
+
+    private static XDocument ReadXml(ZipArchiveEntry entry)
+    {
+        using var stream = entry.Open();
+        return XDocument.Load(stream);
+    }
+
+    private static int? XlsxColumn(string? reference)
+    {
+        var column = 0;
+        foreach (var character in reference ?? string.Empty)
+        {
+            if (character is < 'A' or > 'Z') break;
+            column = column * 26 + character - 'A' + 1;
+            if (column > 16384) throw new InvalidDataException("Coluna fora do intervalo XLSX.");
+        }
+        return column == 0 ? null : column - 1;
+    }
     private static List<string> Split(string line, char delimiter) { var result = new List<string>(); var current = new StringBuilder(); var quoted = false; foreach (var c in line) { if (c == '"') quoted = !quoted; else if (c == delimiter && !quoted) { result.Add(current.ToString().Trim()); current.Clear(); } else current.Append(c); } result.Add(current.ToString().Trim()); return result; }
     private static ImportLayout? Layout(List<List<string>> rows) { var h = rows[0].Select(x => Normalize(x).Replace(" ", "")).ToList(); var date = Header(h, "data", "date"); var amount = Header(h, "valor", "amount", "quantia"); var description = Header(h, "descricao", "title", "titulo", "historico", "nome"); var category = Header(h, "categoria", "category"); if (date >= 0 && amount >= 0 && description >= 0) return new ImportLayout(date, amount, description, category); var sample = rows[1]; if (sample.Count >= 4 && TryDate(sample[0], out _) && TryAmount(sample[1], out _)) return new ImportLayout(0, 1, 3, 2); if (sample.Count >= 3 && TryDate(sample[0], out _) && TryAmount(sample[^1], out _)) return new ImportLayout(0, sample.Count - 1, 1, sample.Count > 3 ? 2 : -1); return null; }
     private static int Header(List<string> header, params string[] names) => header.FindIndex(x => names.Any(x.Contains));
@@ -187,7 +237,18 @@ public sealed class StatementImportService : IStatementImportService
     private static string Cell(List<string> row, int index) => index >= 0 && index < row.Count ? row[index] : "";
     private static string Clean(string? value) => (value ?? "").Replace("\"", "").Trim();
     private static bool TryDate(string? value, out DateTime date) { value = Clean(value); if (double.TryParse(value, NumberStyles.Any, CultureInfo.InvariantCulture, out var serial) && serial is > 20000 and < 80000) { date = DateTime.FromOADate(serial); return true; } return DateTime.TryParseExact(value, DateFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out date) || DateTime.TryParse(value, new CultureInfo("pt-BR"), DateTimeStyles.None, out date) || DateTime.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.None, out date); }
-    private static bool TryAmount(string? value, out decimal amount) { value = Regex.Replace(Clean(value).Replace("R$", "", StringComparison.OrdinalIgnoreCase).Replace("BRL", "", StringComparison.OrdinalIgnoreCase), @"\s+", ""); if (decimal.TryParse(value, NumberStyles.Any, CultureInfo.InvariantCulture, out amount)) return true; if (decimal.TryParse(value, NumberStyles.Any, new CultureInfo("pt-BR"), out amount)) return true; var normalized = value; if (normalized.Contains(',') && normalized.Contains('.')) normalized = normalized.LastIndexOf(',') > normalized.LastIndexOf('.') ? normalized.Replace(".", "").Replace(',', '.') : normalized.Replace(",", ""); else if (normalized.Count(c => c == ',') == 1) normalized = normalized.Replace(',', '.'); return decimal.TryParse(normalized, NumberStyles.Any, CultureInfo.InvariantCulture, out amount); }
+    private static bool TryAmount(string? value, out decimal amount)
+    {
+        var input = Regex.Replace(Clean(value).Replace("R$", "", StringComparison.OrdinalIgnoreCase)
+            .Replace("BRL", "", StringComparison.OrdinalIgnoreCase), @"\s+", "");
+        var comma = input.LastIndexOf(',');
+        var dot = input.LastIndexOf('.');
+        var brazilian = comma > dot;
+        if (comma < 0 && input.Count(c => c == '.') > 1) brazilian = true;
+        if (dot < 0 && input.Count(c => c == ',') > 1) brazilian = false;
+        var culture = brazilian ? CultureInfo.GetCultureInfo("pt-BR") : CultureInfo.InvariantCulture;
+        return decimal.TryParse(input, NumberStyles.Number | NumberStyles.AllowParentheses, culture, out amount);
+    }
 
     private sealed record ImportLayout(int Date, int Amount, int Description, int Category);
     private sealed record ImportCandidate(DateTime Date, decimal SignedAmount, string Description, string RawCategory, string? ExternalId, string RawData);

@@ -9,6 +9,8 @@
 
 # Vite / env
 **/.env
+**/.env.*
+!**/.env.example
 
 # Logs
 **/logs/
@@ -43,3 +45,14 @@
 **/*.db-wal
 .neon
 .codex-tmp/
+
+# Extratos, faturas e registros financeiros reais. Use fixtures geradas pelos testes.
+**/financial-private/
+*.[oO][fF][xX]
+*.[qQ][fF][xX]
+*.[cC][sS][vV]
+*.[xX][lL][sS]
+*.[xX][lL][sS][xX]
+*.[pP][dD][fF]
+tests/frontend/playwright-report/
+tests/frontend/test-results/

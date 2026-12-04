@@ -1,5 +1,23 @@
 # Finflow - Histórico de Alterações de IA (CHANGELOG_AI)
 
+## [Não lançado] — Integridade das importações mensais
+
+- **Diagnóstico**: as duas regressões da suíte de lógica ainda cobravam lançamento no upload, enquanto o contrato atual separa prévia, revisão e confirmação. No HTTP, o construtor ambíguo impedia a ativação do controlador e a transação manual da prévia não era compatível com o retry do provedor PostgreSQL.
+- **Idempotência**: a ativação HTTP usa o construtor registrado para o importador compartilhado. Prévia, resolução e confirmação usam a estratégia de execução do EF e serializam as escritas de importação por usuário no PostgreSQL. O mesmo arquivo mantém o lote, o FITID conserva a identidade no extrato e a comparação sem identificador diferencia débito de crédito. Lotes com pendências permanecem editáveis após confirmação parcial.
+- **Estorno e valores**: reconhece créditos de estorno no cartão para revisão, aplica o crédito só na confirmação e mantém a compra original. Qualquer outro crédito positivo no cartão também exige revisão antes que uma regra genérica o aprove como receita. O crédito de estorno reduz a fatura e o passivo sem inflar a receita operacional. O parser distingue a vírgula decimal, mantém células vazias do XLSX e registra apenas o valor postado da parcela do extrato. A tela ganhou revisão, classificação e ação para ignorar itens.
+- **QA**: o roteiro cria PostgreSQL descartável em loopback com banco de controle, papel dedicado e credenciais sintéticas. A API valida a identidade do banco antes de migrar e os clientes autenticados exigem prova do mesmo QA. Os testes PostgreSQL criam bancos próprios e não removem bancos. As faixas decimais dos investimentos usam limites invariantes para funcionar com `pt-BR`.
+- **Validação pós-correção**: 66 testes de lógica, 28 contratos HTTP e quatro cenários Playwright passaram em um PostgreSQL descartável 18.7. A prova autenticada percorreu prévia, classificação, revisão e confirmação de um estorno sintético de R$ 15,00; os builds do backend e frontend passaram.
+- **Compatibilidade e revisão final**: as mesmas suítes passaram em um PostgreSQL descartável 18.7, compatível com a versão observada em produção. A revisão confirmou que as alterações não adicionam migrations nem backfill; candidatos históricos identificados na auditoria somente leitura ficam fora deste changelog público e exigem verificação separada.
+- **Registros anteriores**: a interface reconhece o rótulo legado `duplicate` como duplicado para preservar a leitura dos lotes antigos, sem alterar os registros armazenados.
+- **Ferramentas**: manifesto local fixa `dotnet-ef` em 8.0.30 para corresponder ao EF Core do projeto sem alterar o `dotnet-ef` global de outras soluções.
+- **Histórico e pendências**: as correções não contêm backfill nem migration para produção. Lotes legados fechados com pendências, valores com separadores interpretados incorretamente e parcelas geradas a partir de extratos merecem revisão separada quando houver autorização. Os erros de lint e vulnerabilidades npm do levantamento anterior seguem em pendências próprias.
+
+## [Não lançado] - 2026-12-02
+
+- **Ambiente**: adicionado o guia de preparação de máquinas Windows com GitHub, Neon/PostgreSQL, Render, MCPs, testes isolados e fluxo de importação e conciliação. A visão da arquitetura e as instruções de testes refletem o Neon em produção e a necessidade de isolamento para QA.
+- **Validação**: builds da API e do frontend concluídos e smoke test da API em loopback com migrations desabilitadas. A suíte de lógica reproduziu as duas falhas de importação registradas em novembro, com 55 aprovações e quatro testes PostgreSQL ignorados. Os dois testes Playwright independentes de credenciais passaram.
+- **Infraestrutura**: acesso de leitura ao PostgreSQL de produção confirmado com TLS e oito migrations verificadas. A CLI e o MCP do Render consultaram serviços, deploys e logs da API.
+
 ## [Não lançado] - 2026-11-01
 
 - **Dashboard**: receitas, despesas e categorias confirmadas limitadas ao mês; pendências cadastradas identificadas separadamente; comparação e fatura de cartão respeitam a referência selecionada. A política operacional e o snapshot patrimonial foram preservados.

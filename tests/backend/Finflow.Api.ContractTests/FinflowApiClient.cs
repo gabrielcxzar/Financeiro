@@ -20,10 +20,24 @@ internal sealed class FinflowApiClient
 
     public HttpClient CreateAnonymousClient()
     {
-        return new HttpClient
+        var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false })
         {
             BaseAddress = new Uri($"{_settings.BaseUrl}/api/")
         };
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/health/local-qa");
+        request.Headers.Add("X-FinFlow-QA-Proof", _settings.QaProof);
+        try
+        {
+            using var response = client.Send(request);
+            if (response.StatusCode != HttpStatusCode.NoContent)
+                throw new InvalidOperationException("A API recusou a identificação do banco QA local.");
+            return client;
+        }
+        catch
+        {
+            client.Dispose();
+            throw;
+        }
     }
 
     public async Task<HttpClient> CreateAuthenticatedClientAsync()

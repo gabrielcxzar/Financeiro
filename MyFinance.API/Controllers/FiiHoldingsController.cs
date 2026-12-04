@@ -147,7 +147,7 @@ namespace MyFinance.API.Controllers
     }
 
     public sealed record ManualFiiQuoteRequest(
-        [Required, Range(typeof(decimal), "0.0001", "999999999999.9999")] decimal Price,
+        [Required, Range(typeof(decimal), "0.0001", "999999999999.9999", ParseLimitsInInvariantCulture = true)] decimal Price,
         [Required] DateOnly AsOfDate,
         [StringLength(100)] string? Source = null);
 
@@ -155,7 +155,7 @@ namespace MyFinance.API.Controllers
     public sealed record QuoteRefreshResponse(int UpdatedCount, int FailedCount, IReadOnlyList<QuoteRefreshItem> Items);
     public sealed record FiiHoldingRequest(
         [Required, StringLength(20)] string Ticker,
-        [Range(typeof(decimal), "0.0001", "999999999999.9999")] decimal Shares,
-        [Range(typeof(decimal), "0.0001", "999999999999.9999")] decimal AvgPrice,
+        [Range(typeof(decimal), "0.0001", "999999999999.9999", ParseLimitsInInvariantCulture = true)] decimal Shares,
+        [Range(typeof(decimal), "0.0001", "999999999999.9999", ParseLimitsInInvariantCulture = true)] decimal AvgPrice,
         [StringLength(1000)] string? Notes);
 }

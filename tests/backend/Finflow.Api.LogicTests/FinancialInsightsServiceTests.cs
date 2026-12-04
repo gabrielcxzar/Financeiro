@@ -188,12 +188,11 @@ public sealed class FinancialInsightsServiceTests
 
     private static AppDbContext CreateDb()
     {
-        if (Environment.GetEnvironmentVariable("FINFLOW_POSTGRES_TEST_ISOLATED") != "1")
-            throw new InvalidOperationException("As provas PostgreSQL destrutivas exigem FINFLOW_POSTGRES_TEST_ISOLATED=1.");
-
-        var connection = Environment.GetEnvironmentVariable("FINFLOW_POSTGRES_TEST_URL")!;
-        var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(connection).Options);
-        db.Database.EnsureDeleted();
+        var connection = LocalQaDatabase.VerifyAsync(
+            Environment.GetEnvironmentVariable("FINFLOW_POSTGRES_TEST_URL")!, LocalQaDatabase.ControlDatabase,
+            Environment.GetEnvironmentVariable("FINFLOW_LOCAL_QA_PROOF")!, CancellationToken.None).GetAwaiter().GetResult();
+        connection.Database = $"finflow_qa_{Guid.NewGuid():N}";
+        var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(connection.ConnectionString).Options);
         db.Database.EnsureCreated();
         return db;
     }
@@ -206,8 +205,8 @@ public sealed class PostgresFactAttribute : FactAttribute
     public PostgresFactAttribute()
     {
         if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("FINFLOW_POSTGRES_TEST_URL")) ||
-            Environment.GetEnvironmentVariable("FINFLOW_POSTGRES_TEST_ISOLATED") != "1")
-            Skip = "Defina FINFLOW_POSTGRES_TEST_URL e FINFLOW_POSTGRES_TEST_ISOLATED=1 para usar apenas um PostgreSQL isolado.";
+            string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("FINFLOW_LOCAL_QA_PROOF")))
+            Skip = "Use o PostgreSQL local provisionado pelo QA do FinFlow.";
     }
 }
 

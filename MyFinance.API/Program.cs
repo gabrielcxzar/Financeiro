@@ -85,6 +85,17 @@ builder.Services.AddSwaggerGen(c =>
 var defaultConnection = builder.Configuration.GetConnectionString("DefaultConnection")
     ?? throw new InvalidOperationException("ConnectionStrings:DefaultConnection nao configurada.");
 
+var localQaProof = builder.Configuration["FinFlowLocalQaProof"];
+if (!string.IsNullOrEmpty(localQaProof))
+{
+    if (!builder.Environment.IsDevelopment() || string.IsNullOrWhiteSpace(configuredUrls))
+        throw new InvalidOperationException("QA HTTP exige Development e endereço loopback explícito.");
+    if (!string.IsNullOrWhiteSpace(renderPort) || !Uri.TryCreate(configuredUrls, UriKind.Absolute, out var qaUrl)
+        || qaUrl.Scheme != Uri.UriSchemeHttp || qaUrl.Host != "127.0.0.1" || qaUrl.AbsolutePath != "/")
+        throw new InvalidOperationException("QA HTTP exige HTTP em 127.0.0.1.");
+    await LocalQaDatabase.VerifyAsync(defaultConnection, LocalQaDatabase.HttpDatabase, localQaProof, CancellationToken.None);
+}
+
 void ConfigureDatabase(DbContextOptionsBuilder options) =>
     options.UseNpgsql(
         defaultConnection,
@@ -379,6 +390,14 @@ app.UseRateLimiter();
 
 app.MapControllers();
 app.MapMcp("/mcp").RequireAuthorization("McpRead").RequireRateLimiting("McpSubject");
+
+if (!string.IsNullOrEmpty(localQaProof))
+{
+    app.MapGet("/health/local-qa", (HttpRequest request) =>
+        string.Equals(request.Headers[LocalQaDatabase.ProofHeader].ToString(), localQaProof, StringComparison.Ordinal)
+            ? Results.NoContent()
+            : Results.NotFound()).AllowAnonymous();
+}
 
 if (shouldRunSchemaBootstrap)
 {

@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, Button, List, Modal, Select, Upload, message, Grid, Steps, Table, Tag, Statistic, Row, Col, Tabs, Space } from 'antd';
+import { Alert, Button, Input, List, Modal, Select, Upload, message, Grid, Steps, Table, Tag, Statistic, Row, Col, Tabs, Space } from 'antd';
 import { InboxOutlined, GoogleOutlined, SyncOutlined } from '@ant-design/icons';
 import api from '../services/api';
 
 const { Dragger } = Upload;
 const { useBreakpoint } = Grid;
+const statusLabels = { imported: 'Pronto', needs_review: 'Em revisão', probable_duplicate: 'Duplicado', duplicate: 'Duplicado', ignored: 'Ignorado', committed: 'Confirmado' };
 
 export default function ImportModal({ visible, onClose, onSuccess }) {
   const [accounts, setAccounts] = useState([]);
@@ -17,6 +18,8 @@ export default function ImportModal({ visible, onClose, onSuccess }) {
   const [step, setStep] = useState(0);
   const [loading, setLoading] = useState(false);
   const [syncResult, setSyncResult] = useState(null);
+  const [categories, setCategories] = useState([]);
+  const [review, setReview] = useState(null);
   const screens = useBreakpoint();
 
   const loadGmail = async () => {
@@ -32,7 +35,7 @@ export default function ImportModal({ visible, onClose, onSuccess }) {
   useEffect(() => {
     if (!visible) return;
     api.get('/accounts').then((r) => setAccounts(r.data || [])).catch(() => message.error('Erro ao carregar contas'));
-    setFileList([]); setSelectedAccount(null); setBatch(null); setStep(0); setMode('file'); setSyncResult(null);
+    setFileList([]); setSelectedAccount(null); setBatch(null); setStep(0); setMode('file'); setSyncResult(null); setReview(null);
     loadGmail();
   }, [visible]);
 
@@ -70,25 +73,84 @@ export default function ImportModal({ visible, onClose, onSuccess }) {
     finally { setLoading(false); }
   };
 
+  const startReview = async (item) => {
+    try {
+      const { data } = await api.get('/categories');
+      setCategories(data || []);
+      setReview({ item, kind: item.reportingKind, categoryId: item.categoryId, targetAccountId: item.targetAccountId, justification: '' });
+    } catch { message.error('Não foi possível carregar as categorias para revisão.'); }
+  };
+
+  const saveReview = async (ignore = false) => {
+    setLoading(true);
+    try {
+      const path = `/import/items/${review.item.id}`;
+      if (ignore) await api.post(`${path}/ignore`);
+      else await api.post(`${path}/resolve`, {
+        reportingKind: review.kind,
+        categoryId: review.kind === 'normal' ? review.categoryId : undefined,
+        targetAccountId: review.kind === 'invoice_payment' ? review.targetAccountId : undefined,
+        justification: review.justification || undefined,
+      });
+      const { data } = await api.get(`/import/batches/${batch.batch.id}`);
+      setBatch(data);
+      setReview(null);
+    } catch (error) { message.error(typeof error.response?.data === 'string' ? error.response.data : 'Erro ao salvar a revisão.'); }
+    finally { setLoading(false); }
+  };
+
+  const canRefund = review && review.item.signedAmount > 0 && accounts.some((a) => a.id === review.item.accountId && a.isCreditCard);
+  const canPayInvoice = review && review.item.signedAmount < 0 && accounts.some((a) => a.id === review.item.accountId && !a.isCreditCard);
+  const reviewKinds = [
+    { value: 'normal', label: 'Receita ou despesa' },
+    { value: 'pass_through', label: 'Repasse de terceiros' },
+    { value: 'internal_transfer', label: 'Transferência interna' },
+    { value: 'technical_adjustment', label: 'Ajuste técnico' },
+  ];
+  if (canRefund) reviewKinds.push({ value: 'card_refund', label: 'Estorno de cartão' });
+  if (canPayInvoice) reviewKinds.push({ value: 'invoice_payment', label: 'Pagamento de fatura' });
+
   const columns = [
-    { title: 'Data', dataIndex: 'postedAt', render: (v) => new Date(v).toLocaleDateString('pt-BR') },
+    { title: 'Data', dataIndex: 'postedAt', render: (v) => new Date(v).toLocaleDateString('pt-BR', { timeZone: 'UTC' }) },
     { title: 'Descrição', dataIndex: 'memo' },
     { title: 'Valor', dataIndex: 'signedAmount', render: (v) => Number(v).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) },
-    { title: 'Status', dataIndex: 'status', render: (v) => <Tag color={v === 'needs_review' ? 'orange' : v === 'probable_duplicate' ? 'red' : 'green'}>{v}</Tag> },
+    { title: 'Status', dataIndex: 'status', render: (v) => <Tag color={v === 'needs_review' ? 'orange' : ['probable_duplicate', 'duplicate'].includes(v) ? 'red' : 'green'}>{statusLabels[v] || v}</Tag> },
+    { title: 'Ação', render: (_, item) => batch?.batch.status !== 'confirmed' && ['needs_review', 'imported'].includes(item.status)
+      ? <Button type="link" size="small" onClick={() => startReview(item)}>Revisar</Button>
+      : null },
   ];
 
   const preview = step === 1 && batch ? <>
-    <Row gutter={12} style={{ marginBottom: 16 }}>{[['Importados', batch.batch.importedCount], ['Revisão', batch.batch.reviewCount], ['Duplicados', batch.batch.duplicateCount], ['Ignorados', batch.batch.ignoredCount]].map(([title, value]) => <Col span={6} key={title}><Statistic title={title} value={value || 0} /></Col>)}</Row>
+    <Row gutter={12} style={{ marginBottom: 16 }}>{[[batch.batch.status === 'confirmed' ? 'Confirmados' : 'Prontos', batch.batch.importedCount], ['Revisão', batch.batch.reviewCount], ['Duplicados', batch.batch.duplicateCount], ['Ignorados', batch.batch.ignoredCount]].map(([title, value]) => <Col span={6} key={title}><Statistic title={title} value={value || 0} /></Col>)}</Row>
     {batch.reconciliation?.ledgerBalance != null && <p>Saldo oficial: <strong>{Number(batch.reconciliation.ledgerBalance).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</strong> · Diferença: {Number(batch.reconciliation.difference || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</p>}
     <Table size="small" rowKey="id" columns={columns} dataSource={batch.items || []} pagination={{ pageSize: 6 }} />
-    <p style={{ color: '#666' }}>Itens em revisão não serão lançados. Resolva-os antes de confirmar.</p>
+    {batch.batch.status === 'confirmed' && <Alert type="info" showIcon message="Este lote já foi confirmado." />}
+    {batch.batch.status !== 'confirmed' && batch.batch.reviewCount > 0 && <Alert type="warning" showIcon message="Revise ou ignore os itens pendentes para encerrar o lote." />}
+    {review && <Space direction="vertical" style={{ display: 'flex', marginTop: 16 }}>
+      <strong>{review.item.memo}</strong>
+      {review.item.reason && <span>{review.item.reason}</span>}
+      {review.item.totalInstallments > 1 && <span>Parcela {review.item.installmentNumber} de {review.item.totalInstallments}</span>}
+      <Select aria-label="Classificação" value={review.kind} options={reviewKinds} onChange={(kind) => setReview({ ...review, kind })} style={{ width: '100%' }} />
+      {review.kind === 'normal' && <Select aria-label="Categoria" placeholder="Selecione a categoria" value={review.categoryId}
+        options={categories.filter((c) => c.type === review.item.resolvedType).map((c) => ({ value: c.id, label: c.name }))}
+        onChange={(categoryId) => setReview({ ...review, categoryId })} style={{ width: '100%' }} />}
+      {review.kind === 'invoice_payment' && <Select aria-label="Cartão pago" placeholder="Selecione o cartão pago" value={review.targetAccountId}
+        options={accounts.filter((a) => a.isCreditCard).map((a) => ({ value: a.id, label: a.name }))}
+        onChange={(targetAccountId) => setReview({ ...review, targetAccountId })} style={{ width: '100%' }} />}
+      {review.kind === 'technical_adjustment' && <Input aria-label="Justificativa" value={review.justification} onChange={(event) => setReview({ ...review, justification: event.target.value })} />}
+      <Space wrap>
+        <Button type="primary" loading={loading} onClick={() => saveReview()}>Salvar revisão</Button>
+        <Button disabled={loading} onClick={() => saveReview(true)}>Ignorar item</Button>
+        <Button disabled={loading} onClick={() => setReview(null)}>Fechar revisão</Button>
+      </Space>
+    </Space>}
   </> : null;
 
-  return <Modal title="Importar extrato" open={visible} onCancel={onClose} width={screens.md ? 760 : 'calc(100vw - 20px)'} destroyOnClose footer={step === 0 ? [<Button key="cancel" onClick={onClose}>Cancelar</Button>, mode === 'file' ? <Button key="upload" type="primary" loading={loading} onClick={upload}>Gerar prévia</Button> : null, mode === 'gmail' && gmailStatus?.connected ? <Button key="sync" type="primary" icon={<SyncOutlined />} loading={loading} onClick={syncGmail}>Sincronizar agora</Button> : null] : [<Button key="back" onClick={() => setStep(0)}>Voltar</Button>, <Button key="confirm" type="primary" loading={loading} onClick={confirm}>Confirmar itens seguros</Button>]}>
-    <Tabs activeKey={mode} onChange={(key) => { setMode(key); setStep(0); }} items={[{ key: 'file', label: 'Arquivo' }, { key: 'gmail', label: 'Gmail', icon: <GoogleOutlined /> }]} />
+  return <Modal title="Importar extrato" open={visible} onCancel={onClose} width={screens.md ? 760 : 'calc(100vw - 20px)'} destroyOnClose footer={step === 0 ? [<Button key="cancel" onClick={onClose}>Cancelar</Button>, mode === 'file' ? <Button key="upload" type="primary" loading={loading} onClick={upload}>Gerar prévia</Button> : null, mode === 'gmail' && gmailStatus?.connected ? <Button key="sync" type="primary" icon={<SyncOutlined />} loading={loading} onClick={syncGmail}>Sincronizar agora</Button> : null] : [<Button key="back" onClick={() => { setStep(0); setReview(null); }}>Voltar</Button>, <Button key="confirm" type="primary" loading={loading} disabled={!!review || batch?.batch.status === 'confirmed' || batch?.batch.reviewCount > 0} onClick={confirm}>Confirmar lote</Button>]}>
+    <Tabs activeKey={mode} onChange={(key) => { setMode(key); setStep(0); setReview(null); }} items={[{ key: 'file', label: 'Arquivo' }, { key: 'gmail', label: 'Gmail', icon: <GoogleOutlined /> }]} />
     <Steps current={step} items={mode === 'gmail' ? [{ title: 'Gmail' }, { title: 'Prévia e revisão' }] : [{ title: 'Upload' }, { title: 'Prévia e revisão' }]} style={{ marginBottom: 24 }} />
     {step === 1 ? preview : mode === 'file' ? <>
-      <Select style={{ width: '100%', marginBottom: 16 }} placeholder="Conta ou cartão" value={selectedAccount} onChange={setSelectedAccount} showSearch optionFilterProp="label" options={accounts.map((a) => ({ value: a.id, label: `${a.isCreditCard ? 'Cartão' : 'Conta'} · ${a.name}` }))} />
+      <Select aria-label="Conta ou cartão" style={{ width: '100%', marginBottom: 16 }} placeholder="Conta ou cartão" value={selectedAccount} onChange={setSelectedAccount} showSearch optionFilterProp="label" options={accounts.map((a) => ({ value: a.id, label: `${a.isCreditCard ? 'Cartão' : 'Conta'} · ${a.name}` }))} />
       <Dragger beforeUpload={(file) => { const ok = /\.(csv|xlsx|ofx)$/i.test(file.name); if (!ok) message.error('Apenas OFX, CSV ou XLSX.'); else setFileList([file]); return false; }} onRemove={() => setFileList([])} fileList={fileList}><p className="ant-upload-drag-icon"><InboxOutlined /></p><p className="ant-upload-text">Arraste OFX, CSV ou XLSX</p><p className="ant-upload-hint">A prévia não altera seus lançamentos.</p></Dragger>
     </> : <>
       {!gmailStatus?.enabled && <Alert type="info" showIcon message="Gmail não configurado neste ambiente." description="Configure as variáveis Google no backend para habilitar a conexão." />}

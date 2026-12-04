@@ -86,16 +86,18 @@ namespace MyFinance.API.Models
         public const string InvoicePayment = "invoice_payment";
         public const string PassThrough = "pass_through";
         public const string TechnicalAdjustment = "technical_adjustment";
+        public const string CardRefund = "card_refund";
 
         public static readonly HashSet<string> ExcludedByDefault =
         [
             InternalTransfer,
             InvoicePayment,
             PassThrough,
-            TechnicalAdjustment
+            TechnicalAdjustment,
+            CardRefund
         ];
 
         public static bool IsValid(string? value) =>
-            value is Normal or InternalTransfer or InvoicePayment or PassThrough or TechnicalAdjustment;
+            value is Normal or InternalTransfer or InvoicePayment or PassThrough or TechnicalAdjustment or CardRefund;
     }
 }

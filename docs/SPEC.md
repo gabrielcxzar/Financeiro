@@ -36,8 +36,12 @@ Este documento formaliza requisitos já confirmados pela implementação e os cr
 - **RF-19**: O sistema deve consultar e exibir as taxas e preços atualizados do Tesouro Direto obtidos do dataset público do Tesouro Transparente.
 
 ### 1.6. Importação de Extratos
-- **RF-20**: O sistema deve permitir o upload de extratos bancários nos formatos CSV e XLSX, com suporte a detecção de layout do Nubank, auto-categorização e pareamento de pagamentos de fatura.
+- **RF-20**: O sistema deve permitir prévia de extratos OFX, CSV e XLSX, categorização e revisão manual. Somente a confirmação cria lançamentos. Reenviar os mesmos bytes para a mesma conta reutiliza o lote. Itens com o mesmo identificador bancário, conta e fonte são detectados entre arquivos sobrepostos, inclusive sob concorrência.
 - **RF-21**: Compras em cartão devem ser despesas operacionais; a liquidação da fatura deve movimentar os saldos da conta pagadora e do cartão sem criar nova receita, despesa ou categoria de gasto. A importação só deve escolher automaticamente o cartão quando houver uma correspondência inequívoca; ausência ou ambiguidade exige revisão manual.
+- Um crédito identificado como possível estorno exige revisão. Depois da confirmação, afeta o passivo e a fatura do ciclo em que o crédito foi postado. O crédito é identificado como estorno e fica fora da receita operacional. A compra original permanece registrada em sua competência e o relatório operacional de consumo continua bruto.
+- Créditos positivos em cartão sem uma descrição explícita de estorno também exigem revisão. Regras genéricas de receita não podem aprová-los automaticamente como renda operacional.
+- Uma confirmação parcial pode lançar os itens prontos. O lote permanece aberto enquanto houver itens em revisão. Itens já confirmados não são lançados novamente.
+- Uma linha de extrato identificada como parcela mantém o valor e a data realmente contabilizados. O lançamento manual de compras parceladas continua sendo a origem das parcelas futuras.
 
 ### 1.7. Carteira de Investimentos e MCP
 - **RF-22**: O sistema deve persistir renda fixa em entidade própria, separada de `accounts` e de `transactions`, incluindo o último saldo confirmado, sua data e origem. Características não comprovadas, como vencimento, liquidez, principal e imposto, devem aceitar `null`.
