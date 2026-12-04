@@ -21,7 +21,7 @@ Finflow é uma aplicação full-stack moderna para gestão financeira pessoal. O
 
 - **Front-end**: Single Page Application (SPA) responsiva em React 18, Vite e Ant Design.
 - **Back-end**: Web API RESTful stateless em ASP.NET Core 8 (.NET 8) com autenticação JWT.
-- **Banco de Dados**: PostgreSQL relacional (hospedado no Supabase) manipulado via EF Core 8.
+- **Banco de Dados**: PostgreSQL no Neon, acessado via EF Core 8 e Npgsql.
 - **Integrações**: Cotações atualizadas do Tesouro Direto via dataset público do Tesouro Transparente.
 
 ---
@@ -127,24 +127,31 @@ Abaixo estão os links diretos para **TODOS** os documentos da rede de conhecime
 6. **Metas Financeiras (`/api/goals`)**: Acompanhamento de metas com cálculo de aporte mensal sugerido.
 7. **Orçamentos (`/api/budgets`)**: Teto de gastos por categoria.
 8. **Investimentos (`/api/fiiholdings` & `/api/tesouro/latest`)**: Fundos Imobiliários e cotações do Tesouro Direto.
-9. **Importação (`/api/import/upload`)**: Upload de extratos Nubank CSV/XLSX com auto-categorização.
+9. **Importação (`/api/import/upload`)**: Upload de OFX, CSV e XLSX com revisão e conciliação. A integração Gmail encaminha anexos OFX para o mesmo fluxo.
 
 ---
 
 ## Instalação e Execução Local
 
+Para preparar uma máquina nova, consulte o [guia de ambiente de desenvolvimento](docs/AMBIENTE_DESENVOLVIMENTO.md). Ele cobre credenciais, execução da API com migrations desabilitadas, isolamento dos testes e acesso às plataformas.
+
 ### Executar a API (.NET)
+
+Com as variáveis do banco isolado e do JWT configuradas conforme o guia acima, execute na raiz do repositório:
+
 ```powershell
-cd MyFinance.API
-dotnet run
+$env:ASPNETCORE_ENVIRONMENT = 'Development'
+$env:ASPNETCORE_URLS = 'http://localhost:10000'
+$env:RunSchemaBootstrap = 'false'
+dotnet run --project MyFinance.API --no-launch-profile
 ```
 A API ficará acessível em `http://localhost:10000`. Swagger em `http://localhost:10000/swagger`.
 
 ### Executar o Web App (React)
 ```powershell
 cd MyFinance.Web
-npm install
-npm run dev
+npm.cmd ci
+npm.cmd run dev
 ```
 O front-end iniciará em `http://localhost:5173`.
 
@@ -153,8 +160,7 @@ O front-end iniciará em `http://localhost:5173`.
 ## Execução de Testes
 
 - **Testes de Lógica (.NET InMemory)**: `dotnet test .\tests\backend\Finflow.Api.LogicTests\Finflow.Api.LogicTests.csproj`
-- **Testes de Contrato HTTP (.NET)**: `.\tests\run-backend-tests.ps1`
-- **Testes E2E (Playwright)**: `cd tests/frontend && npm test`
+- **Contratos HTTP, PostgreSQL e Playwright autenticado**: execute o [roteiro de QA local](docs/AMBIENTE_DESENVOLVIMENTO.md#testes-e-isolamento).
 
 ---
 

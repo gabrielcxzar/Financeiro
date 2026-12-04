@@ -163,7 +163,7 @@ public sealed class GmailIntegrationController : ControllerBase
         var rules = await EnsureRulesAsync(integration, ct);
         var enabledRules = rules.Where(x => x.Enabled).ToList();
         if (enabledRules.Count == 0) return BadRequest("Crie ou ative uma regra de importação antes de sincronizar.");
-        integration.LastSyncAt = DateTime.UtcNow;
+        var syncStartedAt = DateTime.UtcNow;
         var timer = Stopwatch.StartNew();
         try
         {
@@ -207,6 +207,9 @@ public sealed class GmailIntegrationController : ControllerBase
                 }
                 catch (InvalidDataException) { result.Invalid++; }
             }
+            if (_db.Entry(integration).State == EntityState.Detached)
+                integration = await _db.GmailIntegrations.SingleAsync(x => x.Id == integration.Id, ct);
+            integration.LastSyncAt = syncStartedAt;
             integration.LastSuccessfulSyncAt = ruleErrors == 0 ? DateTime.UtcNow : integration.LastSuccessfulSyncAt;
             integration.LastErrorCode = ruleErrors == 0 ? null : "partial_rule_failure";
             await _db.SaveChangesAsync(ct);
@@ -216,6 +219,9 @@ public sealed class GmailIntegrationController : ControllerBase
         }
         catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException or CryptographicException or JsonException or FormatException or InvalidDataException)
         {
+            if (_db.Entry(integration).State == EntityState.Detached)
+                integration = await _db.GmailIntegrations.SingleAsync(x => x.Id == integration.Id, ct);
+            integration.LastSyncAt = syncStartedAt;
             integration.LastErrorCode = exception switch { HttpRequestException => "gmail_api_unavailable", CryptographicException => "gmail_token_invalid", JsonException => "gmail_response_invalid", FormatException or InvalidDataException => "invalid_attachment", _ => "gmail_configuration" };
             await _db.SaveChangesAsync(ct);
             return StatusCode(StatusCodes.Status502BadGateway, new { code = integration.LastErrorCode, message = "Não foi possível sincronizar o Gmail agora." });

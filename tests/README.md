@@ -13,40 +13,23 @@ Esta pasta contem apenas novos artefatos de teste e validacao. Nenhum arquivo de
 
 ## Premissas
 
-Os testes do back-end foram desenhados como contract tests e precisam de uma API executando em ambiente local ou remoto.
-
-Variaveis esperadas:
-
-- `FINFLOW_TEST_BASE_URL`
-- `FINFLOW_TEST_EMAIL`
-- `FINFLOW_TEST_PASSWORD`
-- `FINFLOW_TEST_NAME`
-
-Exemplo:
+Use o [roteiro local de QA](run-local-qa.ps1) para executar as suítes com PostgreSQL e login. Ele cria um cluster novo em loopback, aplica as migrations no banco sintético e gera as credenciais de cada execução. Veja o [guia de ambiente](../docs/AMBIENTE_DESENVOLVIMENTO.md#testes-e-isolamento).
 
 ```powershell
-$env:FINFLOW_TEST_BASE_URL = "https://seu-backend.onrender.com"
-$env:FINFLOW_TEST_EMAIL = "qa.finflow@example.com"
-$env:FINFLOW_TEST_PASSWORD = "SenhaForte123!"
-$env:FINFLOW_TEST_NAME = "QA Finflow"
+$postgres = Join-Path $env:LOCALAPPDATA 'FinFlow\tools\postgresql-17.12\pgsql\bin'
+.\tests\run-local-qa.ps1 -PostgresBin $postgres
 ```
 
-Importante:
-
-- Use um usuario dedicado para testes.
-- Alguns testes criam e apagam contas, categorias, transacoes, recorrencias e holdings.
-- O endpoint `users/wipe-data` existe, mas esta suite nao o executa automaticamente antes de cada rodada para nao destruir dados por engano.
+- Alguns contratos criam e apagam contas, categorias, transações, recorrências e posições. A suíte exige endereço de loopback e a prova de que a API iniciou com o banco sintético da execução.
+- Os testes de lógica usam EF Core InMemory por padrão. A variante PostgreSQL verifica a identidade da instância antes de criar bancos com nomes descartáveis.
 
 ## Execucao do back-end
 
-```powershell
-.\tests\run-backend-tests.ps1
-```
-
-Ou diretamente:
+Para executar somente a lógica em memória e listar os contratos sem realizar chamadas HTTP:
 
 ```powershell
-dotnet test .\tests\backend\Finflow.Api.ContractTests\Finflow.Api.ContractTests.csproj
+dotnet test .\tests\backend\Finflow.Api.LogicTests\Finflow.Api.LogicTests.csproj
+dotnet test .\tests\backend\Finflow.Api.ContractTests\Finflow.Api.ContractTests.csproj --list-tests
 ```
 
 ## Execucao do front-end
@@ -54,9 +37,9 @@ dotnet test .\tests\backend\Finflow.Api.ContractTests\Finflow.Api.ContractTests.
 Entre na pasta `tests/frontend`, instale as dependencias e rode:
 
 ```powershell
-npm install
-npx playwright install
-npm test
+npm.cmd install --no-package-lock
+npm.cmd exec -- playwright install chromium
+npm.cmd test
 ```
 
 Variaveis esperadas:
@@ -85,4 +68,22 @@ Front-end:
 - fluxo de login
 - carregamento do dashboard
 - ausencia de erro de timeout logo apos autenticacao
+
+## Confidence
+
+### Alta
+
+As variáveis, o comportamento de escrita e as condições de execução das suítes foram conferidos no código.
+
+### Média
+
+O ambiente QA deve ser verificado em cada execução.
+
+### Baixa
+
+Nenhuma inferência adicional.
+
+## Validação Humana Necessária
+
+Confirme a origem dos binários PostgreSQL. O roteiro cria as credenciais sintéticas e valida o destino antes da execução autenticada.
 

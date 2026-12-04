@@ -94,7 +94,7 @@ public sealed class FixedIncomeHoldingsController(AppDbContext db) : ControllerB
         [StringLength(120)] string? Institution,
         [Required, StringLength(40)] string ProductType,
         [StringLength(40)] string? Benchmark,
-        [Range(typeof(decimal), "0", "999999.9999")] decimal? ContractedRate,
+        [Range(typeof(decimal), "0", "999999.9999", ParseLimitsInInvariantCulture = true)] decimal? ContractedRate,
         [StringLength(40)] string? ContractedRateUnit,
         DateOnly? MaturityDate,
         [StringLength(100)] string? Liquidity,

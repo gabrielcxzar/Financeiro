@@ -7,6 +7,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="../../../MyFinance.API/Data/LocalQaDatabase.cs" Link="LocalQaDatabase.cs" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" Version="8.0.30" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="8.0.8" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />

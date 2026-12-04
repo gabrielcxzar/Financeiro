@@ -326,6 +326,7 @@ export default function Transactions({ month, year }) {
             Nova Transação
           </Button>
           <Button
+            aria-label="Importar extrato"
             icon={<CloudUploadOutlined />}
             onClick={() => setIsImportOpen(true)}
             block={isCompact}
